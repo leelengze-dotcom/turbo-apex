@@ -1,0 +1,73 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>layout</title>
+<style>body{margin:0;background:#111;color:#ddd;font:12px monospace} canvas{display:block}</style></head>
+<body><canvas id="c" width="1400" height="1000"></canvas><pre id="info"></pre>
+<script type="module">
+import { Track } from '/src/track/Track.ts';
+import { TRACKS } from '/src/track/tracks/index.ts';
+const q = new URLSearchParams(location.search);
+const id = q.get('track') ?? TRACKS[0].id;
+const def = TRACKS.find((t) => t.id === id);
+const tr = new Track(def);
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+const pad = 60;
+const sx = tr.maxX - tr.minX, sz = tr.maxZ - tr.minZ;
+const sc = Math.min((c.width - pad * 2) / sx, (c.height - pad * 2) / sz);
+const P = (x, z) => [pad + (tr.maxX - x) * sc, pad + (tr.maxZ - z) * sc];
+let minY = Infinity, maxY = -Infinity;
+for (let i = 0; i < tr.n; i++) { minY = Math.min(minY, tr.py[i]); maxY = Math.max(maxY, tr.py[i]); }
+// grid 100 m
+ctx.strokeStyle = '#222';
+for (let x = Math.floor(tr.minX / 100) * 100; x < tr.maxX; x += 100) { const [a] = P(x, 0); ctx.beginPath(); ctx.moveTo(a, 0); ctx.lineTo(a, c.height); ctx.stroke(); }
+for (let z = Math.floor(tr.minZ / 100) * 100; z < tr.maxZ; z += 100) { const [, b] = P(0, z); ctx.beginPath(); ctx.moveTo(0, b); ctx.lineTo(c.width, b); ctx.stroke(); }
+// road
+for (let i = 0; i < tr.n; i++) {
+  const j = (i + 1) % tr.n;
+  const k = (tr.py[i] - minY) / Math.max(1, maxY - minY);
+  const f = tr.flags[i];
+  ctx.strokeStyle = f & 1 ? '#ff40ff' : f & 2 ? '#40ffff' : `hsl(${240 - k * 240},90%,55%)`;
+  ctx.lineWidth = Math.max(2, tr.hw[i] * 2 * sc);
+  const [a, b] = P(tr.px[i], tr.pz[i]);
+  const [d, e] = P(tr.px[j], tr.pz[j]);
+  ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(d, e); ctx.stroke();
+}
+// racing line
+ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1; ctx.beginPath();
+for (let i = 0; i < tr.n; i++) { const x = tr.px[i] + tr.rx[i] * tr.line[i], z = tr.pz[i] + tr.rz[i] * tr.line[i]; const [a, b] = P(x, z); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); }
+ctx.closePath(); ctx.stroke();
+// segment starts
+ctx.fillStyle = '#fff'; ctx.font = '12px monospace';
+tr.segStart.forEach((s, k) => { const i = tr.indexAt(s); const [a, b] = P(tr.px[i], tr.pz[i]); ctx.fillRect(a - 2, b - 2, 4, 4); ctx.fillText(String(k), a + 5, b - 5); });
+// start + direction
+{ const [a, b] = P(tr.px[0], tr.pz[0]); const [d, e] = P(tr.px[10], tr.pz[10]); ctx.fillStyle = '#f00'; ctx.fillRect(a - 5, b - 5, 10, 10); ctx.strokeStyle = '#f00'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(d, e); ctx.stroke(); }
+// checkpoints
+for (const cp of def.checkpoints) { const i = tr.indexAt(cp * tr.length); const [a, b] = P(tr.px[i], tr.pz[i]); ctx.fillStyle = '#ff0'; ctx.fillRect(a - 4, b - 4, 8, 8); }
+// overlap check: non-adjacent samples closer than road corridors (excluding bridge/tunnel vertical separation)
+let overlaps = 0;
+const step = 2;
+for (let i = 0; i < tr.n; i += step) {
+  for (let j = i + 40; j < tr.n; j += step) {
+    const ds = Math.min(j - i, tr.n - (j - i));
+    if (ds < 40) continue;
+    const dx = tr.px[i] - tr.px[j], dz = tr.pz[i] - tr.pz[j];
+    const lim = tr.hw[i] + tr.hw[j] + Math.max(tr.vl[i], tr.vr[i]) + Math.max(tr.vl[j], tr.vr[j]) + 4;
+    if (dx * dx + dz * dz < lim * lim && Math.abs(tr.py[i] - tr.py[j]) < 8) {
+      overlaps++;
+      const [a, b] = P(tr.px[i], tr.pz[i]);
+      ctx.fillStyle = '#f00'; ctx.fillRect(a - 3, b - 3, 6, 6);
+    }
+  }
+}
+let maxGrade = 0, minR = Infinity, maxBank = 0, gradeAt = 0;
+for (let i = 0; i < tr.n; i++) {
+  const j = (i + 1) % tr.n;
+  const gr = Math.abs(tr.py[j] - tr.py[i]) / 2; if (gr > maxGrade) { maxGrade = gr; gradeAt = Math.round(tr.s[i]); }
+  if (Math.abs(tr.curv[i]) > 1e-4) minR = Math.min(minR, 1 / Math.abs(tr.curv[i]));
+  maxBank = Math.max(maxBank, Math.abs(tr.bank[i]) * 57.3);
+}
+let vmin = Infinity; for (let i = 0; i < tr.n; i++) vmin = Math.min(vmin, tr.speedLimit[i]);
+const info = { id, length: Math.round(tr.length), closure: +tr.closureError.toFixed(2), overlaps, minY: +minY.toFixed(1), maxY: +maxY.toFixed(1), maxGradePct: +(maxGrade * 100).toFixed(1), gradeAt, minRadius: Math.round(minR), maxBankDeg: +maxBank.toFixed(1), slowestKmh: Math.round(vmin * 3.6), segStart: tr.segStart.map(Math.round) };
+document.getElementById('info').textContent = JSON.stringify(info);
+window.__info = info; window.__tr = tr;
+</script></body></html>

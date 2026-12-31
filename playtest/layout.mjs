@@ -1,0 +1,13 @@
+import { chromium } from 'playwright-core';
+const id = process.argv[2] ?? 'sunshine';
+const browser = await chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1400, height: 1040 } });
+const logs = [];
+page.on('console', (m) => logs.push(`[${m.type()}] ${m.text()}`));
+page.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}`));
+await page.goto(`http://localhost:5198/playtest/layout.html?track=${id}`);
+await page.waitForFunction(() => window.__info, null, { timeout: 15000 }).catch(() => {});
+console.log(JSON.stringify(await page.evaluate(() => window.__info)));
+await page.screenshot({ path: `playtest/shots/layout-${id}.png` });
+for (const l of logs) if (!l.includes('[vite]')) console.log(l);
+await browser.close();
