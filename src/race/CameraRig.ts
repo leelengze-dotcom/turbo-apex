@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, damp, dampAngle, lerp } from '../core/math';
+import { clamp, damp, dampAngle, lerp, wrapAngle } from '../core/math';
 import type { Track } from '../track/Track';
 import { cockpitEye } from './Cockpit';
 import type { RaceCar } from './Race';
@@ -125,9 +125,11 @@ export class CameraRig {
     cam.near = 0.1;
     const near = this.mode === 'near';
     // yaw follows heading, pulled toward the velocity direction while sliding
-    const velYaw = p.speed > 4 ? Math.atan2(p.vx, p.vz) : p.heading;
-    const target = p.drift ? lerp(p.heading, p.heading - p.slip, 0.6) : p.heading;
-    void velYaw;
+    // always blend toward the travel direction (0.6 when moving forward), so the view does not jump
+    // when a drift starts or ends; in grip driving the two are nearly the same anyway
+    const velYaw = Math.atan2(p.vx, p.vz);
+    const w = 0.6 * clamp((p.forwardSpeed - 4) / 6, 0, 1);
+    const target = p.heading + wrapAngle(velYaw - p.heading) * w;
     if (this.fresh) {
       this.yaw = target;
     } else this.yaw = dampAngle(this.yaw, target, near ? 8 : 6, dt);

@@ -44,7 +44,12 @@ export interface PuppetTarget {
 const PUPPET_MAX_AHEAD = 0.5;
 
 const WHEELBASE = 2.65;
-const MAX_STEER = 0.52;
+const MAX_STEER = 0.6;
+/** Yaw-rate headroom over the grip limit (shared by step() and maxYawRate so the AI stays in sync). */
+const GRIP_YAW = 1.12;
+
+/** Low speed counts as at least this fast for steering, so a car stalled against a wall can still turn out. */
+const steerSpeed = (v: number): number => Math.max(v, Math.min(v * 6, 7));
 const HALF_W = 0.98;
 const TMP = new THREE.Vector3();
 
@@ -89,6 +94,8 @@ export class CarPhysics {
   private counterTime = 0;
   private releaseTime = 0;
   private postDrift = 0;
+  /** Smoothed rotation rate of the travel direction while drifting (rad/s). */
+  private driftW = 0;
   private brakeHeld = 0;
   private wasDriftHeld = false;
   /** Time spent scraping a wall / on the grass while sliding (ends the drift so the car recovers). */
@@ -177,8 +184,8 @@ export class CarPhysics {
     const bankHelp = clamp(turnDir * this.pos.bank, -0.15, 0.35);
     const surf = 1 - this.offroad * (0.28 * P.offroad);
     const latMax = P.latMax * surf * (1 + bankHelp * 1.8);
-    const yawKin = (v * Math.tan(MAX_STEER * P.steer)) / WHEELBASE;
-    return Math.min(yawKin, (latMax / v) * 1.04);
+    const yawKin = (steerSpeed(v) * Math.tan(MAX_STEER * P.steer)) / WHEELBASE;
+    return Math.min(yawKin, (latMax / v) * GRIP_YAW);
   }
 
   step(dt: number, inp: CarInput, track: Track): void {
@@ -191,7 +198,7 @@ export class CarPhysics {
     // ---------------------------------------------------------- steering input
     const target = clamp(inp.steer, -1, 1);
     const returning = Math.abs(target) < Math.abs(this.steer) || Math.sign(target) !== Math.sign(this.steer);
-    this.steer = approach(this.steer, target, (returning ? 7.5 : 4.4) * dt);
+    this.steer = approach(this.steer, target, (returning ? 9.5 : 6.5) * dt);
 
     let h = this.heading;
     let fx = Math.sin(h);
@@ -303,6 +310,8 @@ export class CarPhysics {
         this.releaseTime = 0;
         const phi = Math.atan2(this.vx, this.vz);
         this.slip = wrapAngle(this.heading - phi);
+        // carry the current turn into the slide so the path does not kink at the moment of entry
+        this.driftW = this.yawRate;
       }
     }
     if (inp.brake <= 0.3) this.brakeHeld = 0;
@@ -322,21 +331,28 @@ export class CarPhysics {
       let phi = Math.atan2(this.vx, this.vz);
       let wPath = (D * aLat) / Math.max(V0, 6);
       const curv = track.curv[this.pos.i];
-      if (D * curv > 1 / 1500) {
+      // blend weights fade in over a curvature band instead of switching at a threshold (no kinks)
+      const inCorner = smoothstep(1 / 3000, 1 / 1000, D * curv);
+      const onStraight = 1 - smoothstep(1 / 3000, 1 / 1000, Math.abs(curv));
+      if (inCorner > 0) {
         // drift assist: in a corner turning the same way the slide follows the road's own curvature,
         // a little tighter while the turn is held, wider when released, limited by what the tyres can do
-        this.straightTime = 0;
         const k = (c >= 0 ? lerp(0.92, 1.06, c) : lerp(0.92, 0.6, -c)) * (1 + 0.15 * clamp(inp.brake, 0, 1));
         const cap = aBase / Math.max(V0, 6);
-        wPath = lerp(wPath, clamp(curv * V0 * k, -cap, cap), 0.78);
-      } else if (Math.abs(curv) < 1 / 1500) {
-        // straight: the slide relaxes unless it is being held in, and ends on its own
-        wPath *= lerp(0.35, 1, Math.max(0, c));
-        this.straightTime = c <= 0.2 ? this.straightTime + dt : 0;
+        wPath = lerp(wPath, clamp(curv * V0 * k, -cap, cap), 0.78 * inCorner);
       }
-      phi += wPath * dt;
+      if (onStraight > 0) {
+        // straight: the slide relaxes unless it is being held in, and ends on its own
+        wPath *= lerp(1, lerp(0.35, 1, Math.max(0, c)), onStraight);
+      }
+      if (D * curv > 1 / 1500) this.straightTime = 0;
+      else if (Math.abs(curv) < 1 / 1500) this.straightTime = c <= 0.2 ? this.straightTime + dt : 0;
+      // the path's turn rate eases toward its target rather than jumping with every steering change
+      this.driftW += (wPath - this.driftW) * (1 - Math.exp(-7 * dt));
+      phi += this.driftW * dt;
       const betaT = D * (c >= 0 ? lerp(P.driftAngle * 0.62, P.driftAngle, c) : lerp(P.driftAngle * 0.62, 9, -c)) * DEG;
-      const rate = this.driftTime < 0.3 ? 7 : 4.5;
+      // the nose swings out quickly at entry, but ramps in over ~0.12 s instead of kicking in one frame
+      const rate = this.driftTime < 0.3 ? 7 * smoothstep(0, 0.12, this.driftTime) + 0.5 : 4.5;
       this.slip += (betaT - this.slip) * (1 - Math.exp(-rate * dt));
       const newH = phi + this.slip;
       this.yawRate = wrapAngle(newH - h) / dt;
@@ -366,9 +382,9 @@ export class CarPhysics {
     } else {
       // ---------------------------------------------------------- grip mode
       const v = Math.max(speed, 0.001);
-      const yawKin = (v * Math.tan(MAX_STEER * P.steer)) / WHEELBASE;
+      const yawKin = (steerSpeed(v) * Math.tan(MAX_STEER * P.steer)) / WHEELBASE;
       const yawGrip = latMax / v;
-      const yawMax = Math.min(yawKin, yawGrip * 1.04);
+      const yawMax = Math.min(yawKin, yawGrip * GRIP_YAW);
       let yawT = -this.steer * yawMax;
       if (vF < -0.5) yawT = this.steer * Math.min(yawKin, 1.2);
       this.yawRate += (yawT - this.yawRate) * (1 - Math.exp(-11 * dt));
@@ -376,7 +392,7 @@ export class CarPhysics {
       if (this.postDrift > 0 && speed > 3) {
         // coming out of a slide the nose swings back in line with the direction of travel
         const resid = wrapAngle(h - Math.atan2(this.vx, this.vz));
-        h -= resid * (1 - Math.exp(-9 * dt));
+        h -= resid * (1 - Math.exp(-5.5 * dt));
       }
       fx = Math.sin(h);
       fz = Math.cos(h);
@@ -450,11 +466,17 @@ export class CarPhysics {
         this.vx *= 1 - loss;
         this.vz *= 1 - loss;
         // steer the car back toward the track direction (forgiving)
-        const trackH = Math.atan2(tp.tx, tp.tz);
-        const fwdDot = Math.cos(wrapAngle(this.heading - trackH));
-        const goal = fwdDot >= 0 ? trackH : trackH + Math.PI;
-        this.heading = wrapAngle(this.heading + wrapAngle(goal - this.heading) * clamp(vn * 0.05, 0.05, 0.4));
-        this.yawRate *= 0.5;
+        // only while the nose points into the wall: never undo the player steering away from it
+        const noseIn = Math.sin(this.heading) * nx + Math.cos(this.heading) * nz;
+        if (noseIn > 0) {
+          const trackH = Math.atan2(tp.tx, tp.tz);
+          const fwdDot = Math.cos(wrapAngle(this.heading - trackH));
+          const goal = fwdDot >= 0 ? trackH : trackH + Math.PI;
+          this.heading = wrapAngle(this.heading + wrapAngle(goal - this.heading) * clamp(vn * 0.05, 0.05, 0.4));
+        }
+        // damp yaw that turns the nose further into the wall; keep yaw that turns it away
+        const yawInto = this.yawRate * (Math.cos(this.heading) * nx - Math.sin(this.heading) * nz);
+        if (yawInto > 0) this.yawRate *= 0.5;
         if (vn > this.impact) {
           this.impact = vn;
           this.impactX = this.x + nx * HALF_W;
