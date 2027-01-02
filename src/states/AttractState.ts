@@ -220,7 +220,7 @@ export class AttractState implements State {
       ['AUTO', 'THE CAR ACCELERATES BY ITSELF'],
       ['SPACE', 'BRAKE / REVERSE'],
       ['A D / ◀▶', 'STEER'],
-      ['SHIFT', 'DRIFT (OR TAP BRAKE IN A TURN)'],
+      ['SHIFT', 'DRIFT (HOLD IN A TURN)'],
       ['O / P', 'GEAR DOWN / UP  (MANUAL)'],
       ['C', 'CHANGE VIEW'],
       ['ENTER', 'START'],

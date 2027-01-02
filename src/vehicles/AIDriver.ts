@@ -126,7 +126,6 @@ export class AIDriver {
     // close behind someone in the same lane: lift a bit
     if (bestGap < 7 && Math.abs(block - pos.d) < 1.8) out.throttle *= 0.6;
     out.drift = false;
-    out.noTapDrift = true;
 
     // ------------------------------------------------ powerslides
     if (me.drift) {

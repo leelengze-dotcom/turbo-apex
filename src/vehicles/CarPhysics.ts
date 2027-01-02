@@ -12,7 +12,6 @@ export interface CarInput {
   shiftUp: boolean;
   shiftDown: boolean;
   /** Set by the AI: its short brake dabs must not count as the player's brake-tap drift technique. */
-  noTapDrift?: boolean;
 }
 
 export const newInput = (): CarInput => ({ throttle: 0, brake: 0, steer: 0, drift: false, shiftUp: false, shiftDown: false });
@@ -96,7 +95,6 @@ export class CarPhysics {
   private postDrift = 0;
   /** Smoothed rotation rate of the travel direction while drifting (rad/s). */
   private driftW = 0;
-  private brakeHeld = 0;
   private wasDriftHeld = false;
   /** Time spent scraping a wall / on the grass while sliding (ends the drift so the car recovers). */
   private driftTrouble = 0;
@@ -283,7 +281,6 @@ export class CarPhysics {
       if (vF > 0.8) brakeF = P.brake * inp.brake;
       else if (inp.throttle < 0.1) force = -5 * inp.brake; // reverse
     }
-    this.brakeHeld = inp.brake > 0.3 ? this.brakeHeld + dt : this.brakeHeld;
 
     // ---------------------------------------------------------- drift entry
     const turnDir = -Math.sign(this.steer);
@@ -299,8 +296,6 @@ export class CarPhysics {
       const wheelIn = Math.sign(want) === Math.sign(this.steer) ? Math.abs(this.steer) : 0;
       let start = false;
       if (space && Math.abs(want) > 0.3 && (wheelIn > 0.2 || Math.abs(inp.steer) > 0.5) && (!this.wasDriftHeld || Math.abs(want) > 0.5)) start = true;
-      // brake-tap entry
-      if (!inp.noTapDrift && inp.brake <= 0.3 && this.brakeHeld > 0 && this.brakeHeld < 0.35 && Math.abs(this.steer) > 0.55 && speed > 24) start = true;
       if (start) {
         this.drift = true;
         this.driftDir = -Math.sign(want) || 1;
@@ -314,7 +309,6 @@ export class CarPhysics {
         this.driftW = this.yawRate;
       }
     }
-    if (inp.brake <= 0.3) this.brakeHeld = 0;
     this.wasDriftHeld = inp.drift;
 
     if (this.drift) {
@@ -325,7 +319,8 @@ export class CarPhysics {
       this.driftTime += dt;
       const V0 = Math.max(speed, 0.001);
       // hold the turn = full arc, let go = wider arc, counter-steer = straighten; braking tightens it
-      const arc = (c >= 0 ? lerp(0.62, 1.0, c) : lerp(0.62, 0.3, -c)) * (1 + 0.3 * clamp(inp.brake, 0, 1));
+      const brk = clamp(inp.brake, 0, 1);
+      const arc = (c >= 0 ? lerp(0.62, 1.0, c) : lerp(0.62, 0.3, -c)) * (1 + 0.3 * brk);
       const aBase = P.latMax * surf * (1 + clamp(D * bank, -0.15, 0.35) * 1.8) * P.driftLat;
       const aLat = aBase * arc;
       let phi = Math.atan2(this.vx, this.vz);
@@ -337,7 +332,7 @@ export class CarPhysics {
       if (inCorner > 0) {
         // drift assist: in a corner turning the same way the slide follows the road's own curvature,
         // a little tighter while the turn is held, wider when released, limited by what the tyres can do
-        const k = (c >= 0 ? lerp(0.92, 1.06, c) : lerp(0.92, 0.6, -c)) * (1 + 0.15 * clamp(inp.brake, 0, 1));
+        const k = (c >= 0 ? lerp(0.92, 1.06, c) : lerp(0.92, 0.6, -c)) * (1 + 0.15 * brk);
         const cap = aBase / Math.max(V0, 6);
         wPath = lerp(wPath, clamp(curv * V0 * k, -cap, cap), 0.78 * inCorner);
       }
@@ -358,7 +353,8 @@ export class CarPhysics {
       this.yawRate = wrapAngle(newH - h) / dt;
       h = newH;
       let V = V0;
-      V += (force * Math.cos(this.slip) * 0.92 - drag - brakeF) * dt;
+      // the tyres are already scrubbing sideways, so the brakes bite harder than in a straight line
+      V += (force * Math.cos(this.slip) * 0.92 - drag - brakeF * 1.35) * dt;
       V -= P.driftScrub * Math.pow(Math.sin(Math.abs(this.slip)), 2) * V * 0.5 * dt;
       V = Math.max(0, V);
       this.vx = Math.sin(phi) * V;
